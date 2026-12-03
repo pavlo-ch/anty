@@ -180,3 +180,26 @@ test('a profile missing from the cloud is reported, not invented', async () => {
   assert.equal(r.ok, false);
   assert.equal(r.reason, 'not_found_in_cloud');
 });
+
+test('a single profile is asked for by remoteId, not by paging the whole team', async () => {
+  // Платформа з полем remoteId віддає лише цей рядок; без нього — усю команду.
+  const seen = [];
+  const original = global.fetch;
+  global.fetch = async (url, init) => {
+    if (url.endsWith('/profiles/pull')) {
+      const body = JSON.parse(init.body || '{}');
+      seen.push(body);
+      const rows = body.remoteId ? [cloudRow({ remoteId: body.remoteId })] : [cloudRow({ remoteId: 'other' })];
+      return { ok: true, status: 200, text: async () => JSON.stringify({ profiles: rows, cursor: body.cursor }) };
+    }
+    return original(url, init);
+  };
+  try {
+    const r = await sync.fetchCloudProfile('r-7');
+    assert.equal(r.ok, true);
+    assert.equal(seen.length, 1, 'one request, no paging');
+    assert.equal(seen[0].remoteId, 'r-7');
+  } finally {
+    global.fetch = original;
+  }
+});

@@ -1004,11 +1004,15 @@ async function fetchCloudProfile(remoteId) {
 
   let cursor = '';
   for (let page = 0; page < CLOUD_PULL_MAX_PAGES; page += 1) {
+    // remoteId: платформа віддає лише цей рядок замість усієї команди (17,8 МБ
+    // на кожне відкриття й закриття профілю, таск платформи 97540513). Платформа,
+    // що поля не знає, віддасть усе — тоді шукаємо в сторінках, як і раніше.
     const result = await fetchWithAuthRetry(pullUrl, {
       source: ANTY_SOURCE,
       appVersion: getAppVersion(),
       device: getDeviceInfo(),
       cursor,
+      remoteId: wanted,
     });
     if (!result.ok) {
       return { ok: false, reason: result.body?.error || result.reason || `pull_failed_${result.status}` };
