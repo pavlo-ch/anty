@@ -180,6 +180,7 @@ async function renderAppVersion() {
 /** Людина зараз щось змінює в профілі: курсор у полі або зміна ще не збережена. */
 function isEditingProfile() {
   if (autoSaveTimer || autoSaveInFlight || autoSaveQueued) return true;
+  if (pendingProxySave || proxySavesInFlight > 0) return true;
   const el = document.activeElement;
   if (!el || el === document.body) return false;
   if (el.id === 'search-input') return false;
@@ -493,11 +494,13 @@ function setupEventListeners() {
   });
 
   // Auto-save proxy when user finishes editing the field
-  document.getElementById('editor-proxy-value').addEventListener('blur', () => {
-    if (selectedProfileId) saveProxy();
-  });
+  // Проксі зберігається одразу, як його вставили чи дописали (пауза 600 мс), а не
+  // на виході з поля: інакше людина встигала перейти на інший профіль, і проксі
+  // лягав туди.
+  document.getElementById('editor-proxy-value').addEventListener('input', () => scheduleProxySave(600));
+  document.getElementById('editor-proxy-value').addEventListener('blur', () => flushProxySave());
   document.getElementById('editor-proxy-type').addEventListener('change', () => {
-    if (selectedProfileId && document.getElementById('editor-proxy-value').value.trim()) saveProxy();
+    if (document.getElementById('editor-proxy-value').value.trim()) scheduleProxySave(0);
   });
 
   // Check proxy
@@ -1497,7 +1500,7 @@ async function importProxyFromClipboard() {
       return;
     }
     document.getElementById('editor-proxy-value').value = trimmed;
-    showToast('Proxy pasted from clipboard', 'success');
+    scheduleProxySave(0);
   } catch (err) {
     showToast('Could not read clipboard: ' + (err.message || 'permission denied'), 'error');
   }
@@ -1710,28 +1713,62 @@ function positionMenuUnderBtn(menu, btn) {
 }
 
 // ===== PROXY =====
-async function saveProxy() {
-  if (!selectedProfileId) return;
-  const proxyValue = document.getElementById('editor-proxy-value').value.trim();
+/*
+ * Збереження проксі прив'язане до профілю й значення на момент введення:
+ * scheduleProxySave запам'ятовує їх одразу, і навіть якщо людина перейшла на
+ * інший профіль, поки йде запис, проксі лягає саме в той, де його вписали.
+ */
+let pendingProxySave = null; // { profileId, value, type, timer }
+let proxySavesInFlight = 0;
+const proxySaveChains = new Map(); // profileId → Promise: записи одного профілю по черзі
 
+function scheduleProxySave(delayMs) {
+  if (!selectedProfileId) return;
+  const value = document.getElementById('editor-proxy-value').value.trim();
+  const type = document.getElementById('editor-proxy-type').value;
+  if (pendingProxySave) clearTimeout(pendingProxySave.timer);
+  const job = { profileId: selectedProfileId, value, type, timer: null };
+  job.timer = setTimeout(() => flushProxySave(), Math.max(0, delayMs));
+  pendingProxySave = job;
+}
+
+/** Записати відкладене зараз (вихід з поля, перехід на інший профіль). */
+function flushProxySave() {
+  const job = pendingProxySave;
+  if (!job) return;
+  clearTimeout(job.timer);
+  pendingProxySave = null;
+  const prev = proxySaveChains.get(job.profileId) || Promise.resolve();
+  const next = prev.then(() => saveProxy(job)).catch(() => {});
+  proxySaveChains.set(job.profileId, next);
+}
+
+async function saveProxy({ profileId, value: proxyValue, type: typeOverride }) {
+  if (!profileId) return;
+  proxySavesInFlight += 1;
   try {
-    const currentProfile = await window.api.getProfile(selectedProfileId);
+    const currentProfile = await window.api.getProfile(profileId);
     const existingProxyId = currentProfile?.proxy_id;
 
     // Empty field → remove proxy from profile
     if (!proxyValue) {
       if (existingProxyId) {
-        await window.api.updateProfile(selectedProfileId, { proxy_id: null });
+        await window.api.updateProfile(profileId, { proxy_id: null });
+        await refreshAfterProxySave(profileId);
       }
       return;
     }
 
-    const typeOverride = document.getElementById('editor-proxy-type').value;
     const parsed = parseProxyInput(proxyValue, typeOverride);
-    if (!parsed || !parsed.host) {
-      showToast('Invalid proxy format — use host:port:user:pass or http://user:pass@host:port', 'error');
-      return;
-    }
+    // Недописаний рядок мовчки чекає далі, без сповіщень.
+    if (!parsed || !parsed.host || !parsed.port) return;
+
+    const same = currentProfile && currentProfile.proxy_host === parsed.host
+      && String(currentProfile.proxy_port || '') === String(parsed.port || '')
+      && String(currentProfile.proxy_username || '') === String(parsed.username || '')
+      && String(currentProfile.proxy_password || '') === String(parsed.password || '')
+      && String(currentProfile.proxy_type || 'http') === String(parsed.type || 'http');
+    if (same) return;
 
     const proxyData = {
       type: parsed.type,
@@ -1741,6 +1778,10 @@ async function saveProxy() {
       password: parsed.password,
       name: parsed.host,
       ip_change_link: '',
+      // Результат перевірки належав старому проксі: інакше редактор показав би
+      // його країну як «свіжу» ще 5 хвилин.
+      last_check_status: '', last_check_ip: '', last_check_country: '', last_check_country_code: '',
+      last_check_error: '', last_check_at: '',
     };
 
     const usageCount = existingProxyId && window.api.getProxyUsageCount
@@ -1749,22 +1790,30 @@ async function saveProxy() {
 
     if (existingProxyId && usageCount <= 1) {
       await window.api.updateProxy(existingProxyId, proxyData);
+      const cached = proxiesCache.find((p) => p.id === existingProxyId);
+      if (cached) Object.assign(cached, proxyData);
     } else {
       const proxy = await window.api.createProxy(proxyData);
-      await window.api.updateProfile(selectedProfileId, { proxy_id: proxy.id });
+      await window.api.updateProfile(profileId, { proxy_id: proxy.id });
     }
-    await syncProfileLocaleFromProxy(selectedProfileId, { silentSuccess: true });
-    const refreshed = await window.api.getProfile(selectedProfileId);
-    if (refreshed) {
-      const index = profiles.findIndex((p) => p.id === selectedProfileId);
-      if (index >= 0) profiles[index] = refreshed;
-      loadProfileEditor(selectedProfileId);
-      renderProfilesList(document.getElementById('search-input')?.value || '');
-    }
-    showToast('Proxy updated', 'success');
+    await syncProfileLocaleFromProxy(profileId, { silentSuccess: true });
+    await refreshAfterProxySave(profileId);
   } catch (err) {
     showToast('Failed to save proxy: ' + err.message, 'error');
+  } finally {
+    proxySavesInFlight -= 1;
   }
+}
+
+async function refreshAfterProxySave(profileId) {
+  const refreshed = await window.api.getProfile(profileId);
+  if (!refreshed) return;
+  const index = profiles.findIndex((p) => p.id === profileId);
+  if (index >= 0) profiles[index] = refreshed;
+  renderProfilesList();
+  // Редактор перемальовуємо лише якщо в ньому досі цей профіль і людина вже
+  // не дописує інше значення.
+  if (selectedProfileId === profileId && !pendingProxySave) loadProfileEditor(profileId);
 }
 
 const ICON_PROXY_CHECK = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="16" height="16"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>`;
@@ -1840,10 +1889,10 @@ function setProxyCheckState(state, info = {}) {
 // Відкрив профіль — проксі перевіряється сам; результат молодший за 5 хвилин показується
 // як є, бо редактор перемальовується після кожної синхронізації.
 const PROXY_AUTO_CHECK_FRESH_MS = 5 * 60 * 1000;
-let proxyCheckInFlight = null; // id профілю, чий проксі зараз перевіряється
+let proxyCheckInFlight = null; // { profileId, value }: який проксі якого профілю зараз перевіряється
 
 async function showStoredProxyCheck(profile) {
-  if (proxyCheckInFlight && proxyCheckInFlight === profile?.id) { setProxyCheckState('checking'); return; }
+  if (proxyCheckInFlight && proxyCheckInFlight.profileId === profile?.id) { setProxyCheckState('checking'); return; }
   setProxyCheckState('idle');
   if (!profile?.proxy_id) return;
   let proxy = proxiesCache.find((p) => p.id === profile.proxy_id);
@@ -1878,12 +1927,24 @@ async function checkCurrentProxy({ silent = false } = {}) {
   }
 
   const profileId = selectedProfileId;
-  if (proxyCheckInFlight === profileId) return;
-  proxyCheckInFlight = profileId;
+  const checkedValue = `${typeOverride}|${proxyValue.trim()}`;
+  // Той самий проксі вже перевіряється — чекаємо його; інший — нова перевірка,
+  // а результат старої відкинеться нижче.
+  if (proxyCheckInFlight && proxyCheckInFlight.profileId === profileId && proxyCheckInFlight.value === checkedValue) return;
+  const ticket = { profileId, value: checkedValue };
+  proxyCheckInFlight = ticket;
   setProxyCheckState('checking');
   try {
     const result = await window.api.checkProxy(proxyData);
+    if (proxyCheckInFlight !== ticket) return; // поки чекали, почалась перевірка новішого проксі
     if (selectedProfileId !== profileId) return;
+    const nowValue = `${document.getElementById('editor-proxy-type').value}|${document.getElementById('editor-proxy-value').value.trim()}`;
+    if (nowValue !== checkedValue) {
+      // Поле вже інше: показувати країну старого проксі не можна — перевіряємо нове.
+      proxyCheckInFlight = null;
+      void checkCurrentProxy({ silent: true });
+      return;
+    }
     if (result.success) {
       setProxyCheckState('ok', { countryCode: result.countryCode, country: result.country, ip: result.ip });
     } else {
@@ -1903,10 +1964,10 @@ async function checkCurrentProxy({ silent = false } = {}) {
       } catch (_) {}
     }
   } catch (err) {
-    if (selectedProfileId === profileId) setProxyCheckState('fail', { error: err.message });
+    if (proxyCheckInFlight === ticket && selectedProfileId === profileId) setProxyCheckState('fail', { error: err.message });
     if (!silent) showToast('Proxy check error: ' + err.message, 'error');
   } finally {
-    if (proxyCheckInFlight === profileId) proxyCheckInFlight = null;
+    if (proxyCheckInFlight === ticket) proxyCheckInFlight = null;
   }
 }
 
@@ -2038,6 +2099,7 @@ function renderProfilesList(searchTerm = document.getElementById('search-input')
 }
 
 function selectProfile(id) {
+  flushProxySave(); // недописаний проксі лягає в профіль, де його вписували
   selectedProfileId = id;
   clearAutoSaveTimer();
   renderProfilesList();
