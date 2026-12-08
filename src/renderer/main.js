@@ -480,10 +480,14 @@ function setupEventListeners() {
       facebook:  'https://www.facebook.com',
       linkedin:  'https://www.linkedin.com',
     };
+    const startPageEl = document.getElementById('editor-start-page');
     const url = platformUrls[platform];
     if (url) {
-      const startPageEl = document.getElementById('editor-start-page');
       if (startPageEl) startPageEl.value = url;
+    } else if (startPageEl && /(instagram|facebook|linkedin)\.com/i.test(startPageEl.value)) {
+      // Платформу визначає стартова сторінка (getProfilePlatform): поки вона
+      // linkedin.com, «Other» після збереження знову ставав LinkedIn.
+      startPageEl.value = 'https://whoer.net';
     }
     scheduleAutoSave(120);
   });
