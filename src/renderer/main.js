@@ -472,8 +472,7 @@ function setupEventListeners() {
 
   // Platform selector → update start_page only
   document.getElementById('editor-platform')?.addEventListener('change', () => renderFbBlock());
-  document.getElementById('btn-fb-connect')?.addEventListener('click', () => void connectFacebookToken());
-  document.getElementById('btn-fb-login')?.addEventListener('click', () => { if (selectedProfileId) void connectFacebook(selectedProfileId); });
+  document.getElementById('btn-fb-connect')?.addEventListener('click', () => void onFbConnectClick());
   document.getElementById('editor-platform')?.addEventListener('change', (e) => {
     const platform = e.target.value;
     const platformUrls = {
@@ -1035,6 +1034,26 @@ function renderFbBlock() {
   if (tokenEl && document.activeElement !== tokenEl && tokenEl.dataset.shown !== `${selectedProfileId}:${s?.accessToken || ''}`) {
     tokenEl.value = s?.accessToken || '';
     tokenEl.dataset.shown = `${selectedProfileId}:${s?.accessToken || ''}`;
+  }
+}
+
+// Connect = вікно згоди Meta в профілі. Лише якщо в поле вставили інший токен, ніж той, яким
+// профіль уже підключено, Connect підключає саме цей токен.
+async function onFbConnectClick() {
+  const id = selectedProfileId;
+  if (!id) return;
+  const typed = (document.getElementById('fb-token-input')?.value || '').trim();
+  const current = fbStates.get(id)?.accessToken || '';
+  if (typed && typed !== current) return connectFacebookToken();
+  const button = document.getElementById('btn-fb-connect');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = 'Connecting…';
+  try {
+    await connectFacebook(id);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Connect';
   }
 }
 

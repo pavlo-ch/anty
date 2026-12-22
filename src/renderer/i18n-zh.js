@@ -338,7 +338,7 @@ window.ANTY_I18N_DICTS['zh-CN'] = {
   "Opening a browser window needs the desktop app.": "打开浏览器窗口需要桌面应用。",
   "Opening a plain Chrome window (no automation). Close it when done.": "正在打开普通 Chrome 窗口（无自动化）。用完后请关闭。",
   "Opening a plain Chrome window (no automation). Use its address bar to browse.": "正在打开普通 Chrome 窗口（无自动化）。请使用其地址栏浏览。",
-  "Opens Meta's permission window in this profile — needs the Facebook app set up on the platform": "在此浏览器环境中打开 Meta 授权窗口，需要先在平台上配置 Facebook 应用",
+  "Opens Meta's permission window in this profile; a token pasted above is connected as is": "在此浏览器环境中打开 Meta 授权窗口；若上方粘贴了口令，则直接用该口令连接",
   "Opens this URL first before start page — helps avoid CAPTCHA on new profiles": "在打开启动页之前先打开此 URL，有助于新浏览器环境避开验证码",
   "Optional label": "名称（选填）",
   "Optional rotation URL your provider gives you. Opened in your normal browser.": "代理 IP 服务商提供的可选 IP 更换链接，将在你的普通浏览器中打开。",
